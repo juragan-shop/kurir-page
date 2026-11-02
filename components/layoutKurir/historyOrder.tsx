@@ -86,7 +86,6 @@ export default function HistoryOrder() {
                     method: "GET",
                     headers: {
                         Authorization: `Bearer ${token}`,
-                        "ngrok-skip-browser-warning": "1",
                         Accept: "application/json",
                     },
                 },

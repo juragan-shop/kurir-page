@@ -128,7 +128,6 @@ export default function KurirHome() {
         (user?.unsafeMetadata?.nama as string | undefined) ??
         "Kurir";
 
-    /* ------------------------------ API ------------------------------ */
 
     const getAuthToken = useCallback(async () => {
         const token = await getToken();
@@ -162,7 +161,6 @@ export default function KurirHome() {
                     method: "GET",
                     headers: {
                         Authorization: `Bearer ${token}`,
-                        "ngrok-skip-browser-warning": "1",
                         Accept: "application/json",
                     },
                     cache: "no-store",
