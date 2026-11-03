@@ -12,15 +12,22 @@ import {
     Navigation,
     Package,
     PackageOpen,
+    Play,
     StickyNote,
     Truck,
     User,
 } from "lucide-react";
+import type { LucideIcon } from "lucide-react";
 
 import useTheme from "@/hooks/useTheme";
 import { cn } from "@/utils";
 
 /* ------------------------------ Types ------------------------------ */
+
+// Sesuai enum ConfirmationStatusKurir di Prisma
+type KurirStatus = "PENDING" | "JALAN" | "SELESAI";
+
+const STATUS_ORDER: KurirStatus[] = ["PENDING", "JALAN", "SELESAI"];
 
 // Satu order = satu pelanggan = banyak barang (orderItems), sesuai skema.
 type KurirItem = {
@@ -35,15 +42,59 @@ type KurirOrder = {
     id: string;
     namaPelanggan: string | null;
     alamatPelanggan: string | null;
-    totalHarga: number; 
+    totalHarga: number;
     ongkir: number;
     latitude: number | null;
     longitude: number | null;
-    kurirStatus: string;
+    kurirStatus: KurirStatus;
     orderItems: KurirItem[];
 };
 
+/* ------------------------- Konfigurasi status ------------------------- */
 
+type StatusConfig = {
+    badge: string; // teks badge
+    badgeClass: string;
+    actionLabel: string; // teks tombol aksi
+    loadingLabel: string;
+    actionIcon: LucideIcon;
+    actionClass: string;
+    next: KurirStatus; // status tujuan saat tombol ditekan
+    successMessage: string;
+};
+
+const STATUS_CONFIG: Record<Exclude<KurirStatus, "SELESAI">, StatusConfig> = {
+    PENDING: {
+        badge: "Menunggu diantar",
+        badgeClass: "bg-amber-500/15 text-amber-600 ring-amber-500/30",
+        actionLabel: "Mulai Antar",
+        loadingLabel: "Memproses...",
+        actionIcon: Play,
+        actionClass:
+            "from-blue-700 to-sky-500 shadow-blue-500/30",
+        next: "JALAN",
+        successMessage: "Pesanan sedang diantar. Hati-hati di jalan!",
+    },
+    JALAN: {
+        badge: "Sedang diantar",
+        badgeClass: "bg-blue-500/15 text-blue-600 ring-blue-500/30",
+        actionLabel: "Selesaikan Pesanan",
+        loadingLabel: "Memproses...",
+        actionIcon: CheckCircle2,
+        actionClass:
+            "from-emerald-600 to-teal-500 shadow-emerald-500/30",
+        next: "SELESAI",
+        successMessage: "Pesanan selesai diantar.",
+    },
+};
+
+const STEP_LABEL: Record<KurirStatus, string> = {
+    PENDING: "Menunggu",
+    JALAN: "Diantar",
+    SELESAI: "Selesai",
+};
+
+/* ------------------------------ Helpers ------------------------------ */
 
 const toText = (v: unknown) => (v == null || v === "" ? null : String(v));
 
@@ -52,6 +103,9 @@ const toCoord = (value: unknown, limit: number): number | null => {
     const n = Number(value);
     return Number.isFinite(n) && Math.abs(n) <= limit ? n : null;
 };
+
+const toStatus = (value: unknown): KurirStatus =>
+    STATUS_ORDER.includes(value as KurirStatus) ? (value as KurirStatus) : "PENDING";
 
 const formatRupiah = (value: number) => `Rp ${value.toLocaleString("id-ID")}`;
 
@@ -75,7 +129,7 @@ function normalizeOrders(payload: unknown): KurirOrder[] {
             ongkir: Number(o.ongkir ?? 0) || 0,
             latitude: toCoord(o.latitude ?? user.latitude, 90),
             longitude: toCoord(o.longitude ?? user.longitude, 180),
-            kurirStatus: String(o.kurirStatus ?? "PENDING"),
+            kurirStatus: toStatus(o.kurirStatus),
             orderItems: items.map((i) => ({
                 id: String(i.id),
                 namaBarang: String(i.namaBarang ?? ""),
@@ -97,19 +151,18 @@ const getCustomerNotes = (items: KurirItem[]) =>
         ),
     );
 
-
 const buildNavigationUrl = (order: KurirOrder): string | null => {
-  if (order.latitude != null && order.longitude != null) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${order.latitude},${order.longitude}&travelmode=driving`;
-  }
+    if (order.latitude != null && order.longitude != null) {
+        return `https://www.google.com/maps/dir/?api=1&destination=${order.latitude},${order.longitude}&travelmode=driving`;
+    }
 
-  if (order.alamatPelanggan) {
-    return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-      order.alamatPelanggan,
-    )}&travelmode=driving`;
-  }
+    if (order.alamatPelanggan) {
+        return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+            order.alamatPelanggan,
+        )}&travelmode=driving`;
+    }
 
-  return null;
+    return null;
 };
 
 /* ---------------------------- Component ---------------------------- */
@@ -157,8 +210,8 @@ export default function ConfirmOrder() {
 
         const data = await response.json();
 
-        // Yang tampil: pesanan yang belum dikonfirmasi kurir
-        setOrders(normalizeOrders(data).filter((o) => o.kurirStatus !== "APPROVED"));
+        // Yang tampil: pesanan yang belum selesai (PENDING dan JALAN)
+        setOrders(normalizeOrders(data).filter((o) => o.kurirStatus !== "SELESAI"));
     }, [url, getAuthToken]);
 
     useEffect(() => {
@@ -171,7 +224,8 @@ export default function ConfirmOrder() {
             .finally(() => setLoading(false));
     }, [isLoaded, fetchOrders]);
 
-    const handleConfirm = async (id: string) => {
+    /** Pindahkan status order ke tahap berikutnya (PENDING → JALAN → SELESAI). */
+    const handleUpdateStatus = async (order: KurirOrder, next: KurirStatus, successMessage: string) => {
         if (!url) {
             setError("URL backend belum dikonfigurasi.");
             return;
@@ -179,29 +233,33 @@ export default function ConfirmOrder() {
 
         setError("");
         setMessage("");
-        setSubmittingId(id);
+        setSubmittingId(order.id);
 
         try {
             const token = await getAuthToken();
 
-            const response = await fetch(`${url}/kurir/updateOrder/${id}`, {
+            const response = await fetch(`${url}/kurir/updateOrder/${order.id}`, {
                 method: "PATCH",
                 headers: {
                     Authorization: `Bearer ${token}`,
                     "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ kurirStatus: "APPROVED" }),
+                body: JSON.stringify({ kurirStatus: next }),
             });
 
             if (!response.ok) {
                 const result = await response.json().catch(() => null);
                 throw new Error(
-                    result?.message ?? `Gagal mengonfirmasi pesanan: HTTP ${response.status}`,
+                    result?.message ?? `Gagal memperbarui pesanan: HTTP ${response.status}`,
                 );
             }
 
-            setOrders((current) => current.filter((o) => o.id !== id));
-            setMessage("Pesanan berhasil dikonfirmasi.");
+            setOrders((current) =>
+                next === "SELESAI"
+                    ? current.filter((o) => o.id !== order.id)
+                    : current.map((o) => (o.id === order.id ? { ...o, kurirStatus: next } : o)),
+            );
+            setMessage(successMessage);
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : "Terjadi kesalahan");
         } finally {
@@ -265,10 +323,10 @@ export default function ConfirmOrder() {
 
                 <div className="min-w-0 flex-1 space-y-0.5">
                     <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-                        Konfirmasi Pesanan
+                        Pesanan Antar
                     </h1>
                     <p className="text-sm text-white/80">
-                        Cek titik antar, navigasi ke lokasi, lalu konfirmasi.
+                        Mulai antar, navigasi ke lokasi, lalu selesaikan pesanan.
                     </p>
                 </div>
 
@@ -302,7 +360,7 @@ export default function ConfirmOrder() {
                     <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 text-blue-600">
                         <PackageOpen size={28} />
                     </span>
-                    <p className={muted}>Tidak ada pesanan yang menunggu konfirmasimu.</p>
+                    <p className={muted}>Tidak ada pesanan yang perlu diantar.</p>
                 </div>
             ) : (
                 <div className="space-y-4">
@@ -316,12 +374,23 @@ export default function ConfirmOrder() {
                         const grandTotal = order.totalHarga + order.ongkir;
                         const customerNotes = getCustomerNotes(items);
 
+                        // order di list ini selalu PENDING atau JALAN
+                        const status = STATUS_CONFIG[order.kurirStatus as "PENDING" | "JALAN"];
+                        const ActionIcon = status.actionIcon;
+                        const stepIndex = STATUS_ORDER.indexOf(order.kurirStatus);
+                        const isOnTheWay = order.kurirStatus === "JALAN";
+
                         return (
                             <article
                                 key={order.id}
                                 className={cn(card, "relative space-y-4 overflow-hidden p-5 pl-6")}
                             >
-                                <span className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b from-blue-600 to-sky-400" />
+                                <span
+                                    className={cn(
+                                        "absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b",
+                                        isOnTheWay ? "from-emerald-500 to-teal-400" : "from-blue-600 to-sky-400",
+                                    )}
+                                />
 
                                 {/* Pelanggan + status */}
                                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -332,11 +401,64 @@ export default function ConfirmOrder() {
                                         </span>
                                     </h2>
 
-                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-600 ring-1 ring-amber-500/30">
-                                        <span className="h-1.5 w-1.5 rounded-full bg-current" />
-                                        Menunggu konfirmasi
+                                    <span
+                                        className={cn(
+                                            "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1",
+                                            status.badgeClass,
+                                        )}
+                                    >
+                                        <span
+                                            className={cn(
+                                                "h-1.5 w-1.5 rounded-full bg-current",
+                                                isOnTheWay && "animate-pulse",
+                                            )}
+                                        />
+                                        {status.badge}
                                     </span>
                                 </div>
+
+                                {/* Progres status */}
+                                <ol className="flex items-center gap-2" aria-label="Progres pengantaran">
+                                    {STATUS_ORDER.map((step, idx) => {
+                                        const done = idx <= stepIndex;
+                                        return (
+                                            <li key={step} className="flex flex-1 items-center gap-2">
+                                                <span
+                                                    className={cn(
+                                                        "flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold",
+                                                        done
+                                                            ? "bg-blue-600 text-white"
+                                                            : isDark
+                                                              ? "bg-white/10 text-neutral-400"
+                                                              : "bg-slate-200 text-slate-500",
+                                                    )}
+                                                >
+                                                    {done ? <Check size={12} /> : idx + 1}
+                                                </span>
+                                                <span
+                                                    className={cn(
+                                                        "text-xs",
+                                                        done ? "font-semibold" : muted,
+                                                    )}
+                                                >
+                                                    {STEP_LABEL[step]}
+                                                </span>
+                                                {idx < STATUS_ORDER.length - 1 && (
+                                                    <span
+                                                        className={cn(
+                                                            "h-px flex-1",
+                                                            idx < stepIndex
+                                                                ? "bg-blue-600"
+                                                                : isDark
+                                                                  ? "bg-white/10"
+                                                                  : "bg-slate-200",
+                                                        )}
+                                                    />
+                                                )}
+                                            </li>
+                                        );
+                                    })}
+                                </ol>
 
                                 {/* Daftar barang */}
                                 <div className="space-y-2">
@@ -500,24 +622,25 @@ export default function ConfirmOrder() {
                                     </div>
                                 )}
 
-                                {/* Konfirmasi */}
+                                {/* Aksi status: PENDING → JALAN, JALAN → SELESAI */}
                                 <button
                                     type="button"
                                     disabled={submittingId !== null}
-                                    onClick={() => handleConfirm(order.id)}
+                                    onClick={() => handleUpdateStatus(order, status.next, status.successMessage)}
                                     className={cn(
                                         "inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl",
-                                        "bg-gradient-to-r from-emerald-600 to-teal-500 text-sm font-semibold text-white",
-                                        "shadow-md shadow-emerald-500/30 transition-all duration-200",
+                                        "bg-gradient-to-r text-sm font-semibold text-white",
+                                        "shadow-md transition-all duration-200",
                                         "hover:brightness-110 active:scale-[0.98] disabled:opacity-50",
+                                        status.actionClass,
                                     )}
                                 >
                                     {isSubmitting ? (
                                         <Loader2 size={17} className="animate-spin" />
                                     ) : (
-                                        <CheckCircle2 size={17} />
+                                        <ActionIcon size={17} />
                                     )}
-                                    {isSubmitting ? "Memproses..." : "Konfirmasi Pesanan"}
+                                    {isSubmitting ? status.loadingLabel : status.actionLabel}
                                 </button>
                             </article>
                         );

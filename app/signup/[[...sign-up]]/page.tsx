@@ -24,6 +24,8 @@ import {
   Phone,
   Pencil,
 } from 'lucide-react';
+import { getClerkError } from '@/utils/clerk-error';
+
 import type { SyntheticEvent } from 'react';
 const APP_NAME = 'Toko Juragan';
 
@@ -183,104 +185,86 @@ export default function Page() {
   }
 
 
-  async function handleSignup(event: SyntheticEvent<HTMLFormElement>) {
-    event.preventDefault();
 
-    // Enter di langkah awal = lanjut ke langkah berikutnya
-    if (step < lastStep) {
-      goNext();
+async function handleSignup(event: SyntheticEvent<HTMLFormElement>) {
+  event.preventDefault();
+
+  if (step < lastStep) {
+    goNext();
+    return;
+  }
+
+  if (loading || fetchStatus === 'fetching') return;
+
+  // Validasi semua step
+  for (let i = 0; i < lastStep; i++) {
+    const message = validateStep(i);
+
+    if (message) {
+      setStep(i);
+      setError(message);
+      return;
+    }
+  }
+
+  setLoading(true);
+  setError('');
+
+  try {
+    const { error: signupError } = await signUp.password({
+      emailAddress: email.trim(),
+      password,
+      firstName: firstName.trim(),
+      lastName: lastName.trim(),
+      unsafeMetadata: {
+        nomorTelpon,
+        alamat,
+        role: 'kurir',
+        latitude: latitude ? Number(latitude) : null,
+        longitude: longitude ? Number(longitude) : null,
+      },
+    });
+
+    if (signupError) {
+      console.error('Clerk signUp error:', signupError);
+      setError(getClerkError(signupError));
       return;
     }
 
-    if (loading || fetchStatus === 'fetching') return;
+    // Periksa status pendaftaran
+    if (signUp.status !== 'complete') {
+      const info = signUp as unknown as {
+        status?: string;
+        missingFields?: string[];
+        unverifiedFields?: string[];
+      };
 
-    // Validasi ulang semua langkah sebelum kirim
-    for (let i = 0; i < lastStep; i++) {
-      const message = validateStep(i);
-      if (message) {
-        setStep(i);
-        setError(message);
-        return;
-      }
-    }
+      console.error('Sign-up belum complete:', info);
 
-    setLoading(true);
-    setError('');
-
-    try {
-      const { error: signupError } = await signUp.password({
-        emailAddress: email.trim(),
-        password,
-        firstName: firstName.trim(),
-        lastName: lastName.trim(),
-        unsafeMetadata: {
-          nomorTelpon,
-          alamat,
-          role: "kurir",
-          latitude: latitude ? Number(latitude) : null,
-          longitude: longitude ? Number(longitude) : null,
-
-        },
-      });
-   
-
-          
-
-      if (signupError) {
-        console.error('Clerk signUp error:', signupError);
-        setError(signupError.message);
-        return;
-      }
-
-      if (signUp.status !== 'complete') {
-        const info = signUp as unknown as {
-          status?: string;
-          missingFields?: string[];
-          unverifiedFields?: string[];
-        };
-
-        console.error('Sign-up belum complete:', {
-          status: info.status,
-          missingFields: info.missingFields,
-          unverifiedFields: info.unverifiedFields,
-        });
-
-        const detail = [
-          info.missingFields?.length
-            ? `field kurang: ${info.missingFields.join(', ')}`
-            : '',
-          info.unverifiedFields?.length
-            ? `belum diverifikasi: ${info.unverifiedFields.join(', ')}`
-            : '',
-        ]
-          .filter(Boolean)
-          .join(' | ');
-
-        setError(
-          `Pendaftaran belum selesai (status: ${info.status ?? 'tidak diketahui'}${detail ? ` | ${detail}` : ''
-          }). Periksa pengaturan di Clerk Dashboard.`,
-        );
-        return;
-      }
-
-      const { error: finalizeError } = await signUp.finalize();
-
-      if (finalizeError) {
-        setError(finalizeError.message);
-        return;
-      }
-
-      router.push('/');
-    } catch (err: unknown) {
       setError(
-        err instanceof Error
-          ? err.message
-          : 'Pendaftaran gagal. Silakan coba lagi.',
+        `Pendaftaran belum selesai. Status: ${info.status ?? 'tidak diketahui'}. Silakan periksa verifikasi akun atau pengaturan Clerk.`
       );
-    } finally {
-      setLoading(false);
+
+      return;
     }
+
+    // Finalisasi pendaftaran
+    const { error: finalizeError } = await signUp.finalize();
+
+    if (finalizeError) {
+      console.error('Clerk finalize error:', finalizeError);
+      setError(getClerkError(finalizeError));
+      return;
+    }
+
+    router.push('/');
+  } catch (err: unknown) {
+    console.error('Signup exception:', err);
+    setError(getClerkError(err));
+  } finally {
+    setLoading(false);
   }
+}
 
   const isLoading = loading || fetchStatus === 'fetching';
 
