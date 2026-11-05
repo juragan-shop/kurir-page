@@ -6,18 +6,22 @@ import {
     AlertCircle,
     CheckCircle2,
     Clock,
-    ListChecks,
     Loader2,
     MapPin,
-    Navigation,
     Package,
     StickyNote,
+    Truck,
 } from "lucide-react";
 
 import useTheme from "@/hooks/useTheme";
 import { cn } from "@/utils";
 
 /* ------------------------------ Types ------------------------------ */
+
+// Sesuai enum ConfirmationStatusKurir di Prisma
+type KurirStatus = "PENDING" | "JALAN" | "SELESAI";
+
+const STATUS_VALUES: KurirStatus[] = ["PENDING", "JALAN", "SELESAI"];
 
 // Satu order = satu pelanggan = banyak barang (sesuai skema).
 type TugasItem = {
@@ -32,12 +36,10 @@ type Tugas = {
     id: string;
     namaPelanggan: string | null;
     alamat: string | null;
-    latitude: number | null;
-    longitude: number | null;
     totalHarga: number;
     ongkir: number;
-    // PENDING = belum diantar, APPROVED = selesai
-    kurirStatus: string;
+    kurirStatus: KurirStatus;
+    selesaiAt: string | null; // diambil dari updatedAt (waktu status terakhir berubah)
     orderItems: TugasItem[];
 };
 
@@ -45,16 +47,26 @@ type Tugas = {
 
 const toText = (v: unknown) => (v == null || v === "" ? null : String(v));
 
-const toCoord = (value: unknown, limit: number): number | null => {
-    if (value === null || value === undefined || value === "") return null;
-    const n = Number(value);
-    return Number.isFinite(n) && Math.abs(n) <= limit ? n : null;
-};
+const toStatus = (value: unknown): KurirStatus =>
+    STATUS_VALUES.includes(value as KurirStatus) ? (value as KurirStatus) : "PENDING";
 
 const formatRupiah = (value: number) => `Rp ${value.toLocaleString("id-ID")}`;
 
-/** Ubah data dari backend (GET /kurir/orders) menjadi Tugas.
- *  Koordinat dan alamat dibaca dari order, atau dari data pelanggan (relasi user). */
+/** True kalau tanggal ISO jatuh di hari ini (zona waktu perangkat kurir). */
+const isToday = (iso: string | null): boolean => {
+    if (!iso) return false;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return false;
+
+    const now = new Date();
+    return (
+        d.getFullYear() === now.getFullYear() &&
+        d.getMonth() === now.getMonth() &&
+        d.getDate() === now.getDate()
+    );
+};
+
+/** Ubah data dari backend menjadi Tugas. */
 function normalizeTugas(payload: unknown): Tugas[] {
     const p = payload as { orders?: unknown[]; data?: unknown[] } | null;
     const raw = Array.isArray(payload) ? payload : (p?.orders ?? p?.data ?? []);
@@ -69,11 +81,10 @@ function normalizeTugas(payload: unknown): Tugas[] {
             id: String(o.id),
             namaPelanggan: toText(o.namaPelanggan),
             alamat: toText(o.alamatPelanggan ?? user.alamat),
-            latitude: toCoord(o.latitude ?? user.latitude, 90),
-            longitude: toCoord(o.longitude ?? user.longitude, 180),
             totalHarga: Number(o.totalHarga ?? 0) || 0,
             ongkir: Number(o.ongkir ?? 0) || 0,
-            kurirStatus: String(o.kurirStatus ?? "PENDING"),
+            kurirStatus: toStatus(o.kurirStatus),
+            selesaiAt: toText(o.updatedAt),
             orderItems: items.map((i) => ({
                 id: String(i.id),
                 namaBarang: String(i.namaBarang ?? ""),
@@ -85,8 +96,6 @@ function normalizeTugas(payload: unknown): Tugas[] {
     });
 }
 
-const isSelesai = (t: Tugas) => t.kurirStatus === "APPROVED";
-
 /** Catatan pelanggan dari semua barang (unik, tanpa yang kosong). */
 const getCustomerNotes = (items: TugasItem[]) =>
     Array.from(
@@ -96,17 +105,6 @@ const getCustomerNotes = (items: TugasItem[]) =>
                 .filter((n): n is string => Boolean(n)),
         ),
     );
-
-/** Link navigasi Google Maps: pakai koordinat kalau ada, kalau tidak pakai alamat teks. */
-const mapsUrl = (t: Tugas): string | null => {
-    if (t.latitude !== null && t.longitude !== null) {
-        return `https://www.google.com/maps/dir/?api=1&destination=${t.latitude},${t.longitude}&travelmode=driving`;
-    }
-    if (t.alamat) {
-        return `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(t.alamat)}&travelmode=driving`;
-    }
-    return null;
-};
 
 /* ---------------------------- Component ---------------------------- */
 
@@ -127,7 +125,6 @@ export default function KurirHome() {
         user?.firstName ??
         (user?.unsafeMetadata?.nama as string | undefined) ??
         "Kurir";
-
 
     const getAuthToken = useCallback(async () => {
         const token = await getToken();
@@ -156,25 +153,44 @@ export default function KurirHome() {
                 if (!url) throw new Error("URL backend belum dikonfigurasi.");
 
                 const token = await getAuthToken();
+                const headers = {
+                    Authorization: `Bearer ${token}`,
+                    Accept: "application/json",
+                };
 
-                const response = await fetch(`${url}/kurir/orders`, {
-                    method: "GET",
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        Accept: "application/json",
-                    },
-                    cache: "no-store",
-                });
+                // Aktif (PENDING/JALAN) dan selesai hari ini diambil dari dua endpoint
+                const [resAktif, resSelesai] = await Promise.all([
+                    fetch(`${url}/kurir/orders`, { headers, cache: "no-store" }),
+                    fetch(`${url}/kurir/orders/selesai-hari-ini`, { headers, cache: "no-store" }),
+                ]);
 
-                const payload = await response.json().catch(() => null);
+                const [aktif, selesaiHariIni] = await Promise.all([
+                    resAktif.json().catch(() => null),
+                    resSelesai.json().catch(() => null),
+                ]);
 
-                if (!response.ok) {
+                if (!resAktif.ok) {
                     throw new Error(
-                        payload?.message ?? `Gagal mengambil tugas: HTTP ${response.status}`,
+                        aktif?.message ?? `Gagal mengambil tugas: HTTP ${resAktif.status}`,
                     );
                 }
 
-                if (!cancelled) setTugas(normalizeTugas(payload));
+                if (!resSelesai.ok) {
+                    throw new Error(
+                        selesaiHariIni?.message ??
+                            `Gagal mengambil tugas selesai: HTTP ${resSelesai.status}`,
+                    );
+                }
+
+                if (!cancelled) {
+                    // aktif: buang SELESAI (diambil dari endpoint khusus hari ini)
+                    const listAktif = normalizeTugas(aktif).filter(
+                        (t) => t.kurirStatus !== "SELESAI",
+                    );
+                    const listSelesai = normalizeTugas(selesaiHariIni);
+
+                    setTugas([...listAktif, ...listSelesai]);
+                }
             } catch (err) {
                 if (!cancelled) {
                     setLoadFailed(true);
@@ -198,7 +214,8 @@ export default function KurirHome() {
         };
     }, [isLoaded, isSignedIn, url, getAuthToken, reloadKey]);
 
-    const tandaiSelesai = async (id: string) => {
+    /** JALAN → SELESAI */
+    const selesaikanPesanan = async (id: string) => {
         if (finishingId) return;
 
         setFinishingId(id);
@@ -215,7 +232,7 @@ export default function KurirHome() {
                     Authorization: `Bearer ${token}`,
                     "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ kurirStatus: "APPROVED" }),
+                body: JSON.stringify({ kurirStatus: "SELESAI" }),
             });
 
             if (!response.ok) {
@@ -226,7 +243,11 @@ export default function KurirHome() {
             }
 
             setTugas((current) =>
-                current.map((t) => (t.id === id ? { ...t, kurirStatus: "APPROVED" } : t)),
+                current.map((t) =>
+                    t.id === id
+                        ? { ...t, kurirStatus: "SELESAI", selesaiAt: new Date().toISOString() }
+                        : t,
+                ),
             );
         } catch (err) {
             setError(
@@ -241,10 +262,14 @@ export default function KurirHome() {
 
     /* ------------------------------ Data ------------------------------ */
 
-    const { pending, selesai } = useMemo(
+    const { belumMulai, jalan, selesai } = useMemo(
         () => ({
-            pending: tugas.filter((t) => !isSelesai(t)),
-            selesai: tugas.filter(isSelesai),
+            belumMulai: tugas.filter((t) => t.kurirStatus === "PENDING"),
+            jalan: tugas.filter((t) => t.kurirStatus === "JALAN"),
+            // Server sudah memfilter hari ini; isToday sebagai pengaman di sisi perangkat
+            selesai: tugas.filter(
+                (t) => t.kurirStatus === "SELESAI" && isToday(t.selesaiAt),
+            ),
         }),
         [tugas],
     );
@@ -262,9 +287,9 @@ export default function KurirHome() {
     const accentText = isDark ? "text-emerald-400" : "text-emerald-700";
 
     const stats = [
-        { label: "Menunggu", value: pending.length, Icon: Clock, color: "from-amber-500 to-orange-400" },
-        { label: "Selesai", value: selesai.length, Icon: CheckCircle2, color: "from-emerald-600 to-lime-400" },
-        { label: "Total", value: tugas.length, Icon: ListChecks, color: "from-teal-600 to-emerald-400" },
+        { label: "Belum mulai", value: belumMulai.length, Icon: Clock, color: "from-amber-500 to-orange-400" },
+        { label: "Diantar", value: jalan.length, Icon: Truck, color: "from-blue-600 to-sky-400" },
+        { label: "Selesai hari ini", value: selesai.length, Icon: CheckCircle2, color: "from-emerald-600 to-lime-400" },
     ];
 
     /* ------------------------------ Loading ------------------------------ */
@@ -298,9 +323,9 @@ export default function KurirHome() {
             <div className="px-1">
                 <h1 className="text-xl font-bold tracking-tight">Halo, {nama}!</h1>
                 <p className={cn("text-sm", muted)}>
-                    {pending.length > 0
-                        ? `Ada ${pending.length} pengantaran. Pilih mana yang mau kamu antar dulu.`
-                        : "Tidak ada pengantaran yang menunggu saat ini."}
+                    {jalan.length > 0
+                        ? `Ada ${jalan.length} pesanan sedang diantar. Selesaikan kalau sudah sampai.`
+                        : "Tidak ada pesanan yang sedang diantar saat ini."}
                 </p>
             </div>
 
@@ -351,36 +376,33 @@ export default function KurirHome() {
                 ))}
             </div>
 
-            {/* Daftar pengantaran (semua sama, kurir bebas memilih) */}
-            {pending.length === 0 ? (
+            {/* Sedang diantar (status JALAN) */}
+            {jalan.length === 0 ? (
                 <div className={cn(card, "flex flex-col items-center gap-3 p-10 text-center")}>
                     <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-600">
-                        <CheckCircle2 size={28} />
+                        <Truck size={28} />
                     </span>
                     <div>
-                        <p className="font-semibold">
-                            {tugas.length === 0 ? "Belum ada tugas" : "Semua tugas selesai"}
-                        </p>
+                        <p className="font-semibold">Tidak ada pesanan yang sedang diantar</p>
                         <p className={cn("text-sm", muted)}>
-                            {tugas.length === 0
-                                ? "Pesanan yang ditugaskan padamu akan muncul di sini."
-                                : "Tidak ada pengantaran yang menunggu saat ini."}
+                            {belumMulai.length > 0
+                                ? `Ada ${belumMulai.length} pesanan menunggu. Mulai antar dari halaman Konfirmasi Pesanan.`
+                                : "Pesanan yang sedang kamu antar akan muncul di sini."}
                         </p>
                     </div>
                 </div>
             ) : (
                 <div className="space-y-3">
                     <h2 className="flex items-center justify-between px-1 text-sm font-semibold">
-                        Menunggu diantar
+                        Sedang diantar
                         <span className={cn("text-xs font-normal", muted)}>
-                            {pending.length} tugas
+                            {jalan.length} tugas
                         </span>
                     </h2>
 
-                    {pending.map((t) => {
+                    {jalan.map((t) => {
                         const items = t.orderItems;
                         const notes = getCustomerNotes(items);
-                        const navUrl = mapsUrl(t);
                         const isFinishing = finishingId === t.id;
 
                         return (
@@ -447,68 +469,37 @@ export default function KurirHome() {
                                     ))}
                                 </div>
 
-                                {/* Aksi */}
-                                <div className="grid grid-cols-2 gap-3">
-                                    {navUrl ? (
-                                        <a
-                                            href={navUrl}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className={cn(
-                                                "inline-flex h-12 items-center justify-center gap-2 rounded-xl border",
-                                                "text-sm font-semibold transition-all duration-200 active:scale-95",
-                                                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500",
-                                                isDark
-                                                    ? "border-white/15 hover:bg-white/10"
-                                                    : "border-emerald-200 text-emerald-700 hover:bg-emerald-50",
-                                            )}
-                                        >
-                                            <Navigation size={16} />
-                                            Navigasi
-                                        </a>
-                                    ) : (
-                                        <span
-                                            className={cn(
-                                                "inline-flex h-12 cursor-not-allowed items-center justify-center gap-2 rounded-xl border text-sm font-semibold opacity-50",
-                                                isDark ? "border-white/15" : "border-emerald-200",
-                                            )}
-                                        >
-                                            <Navigation size={16} />
-                                            Tanpa alamat
-                                        </span>
+                                {/* Aksi: JALAN → SELESAI */}
+                                <button
+                                    type="button"
+                                    disabled={finishingId !== null}
+                                    onClick={() => selesaikanPesanan(t.id)}
+                                    className={cn(
+                                        "inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl",
+                                        "bg-gradient-to-r from-emerald-600 to-emerald-500 text-sm font-semibold text-white",
+                                        "shadow-md shadow-emerald-500/30 transition-all duration-200",
+                                        "hover:brightness-110 active:scale-[0.98] disabled:opacity-60",
+                                        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300",
                                     )}
-
-                                    <button
-                                        type="button"
-                                        disabled={finishingId !== null}
-                                        onClick={() => tandaiSelesai(t.id)}
-                                        className={cn(
-                                            "inline-flex h-12 items-center justify-center gap-2 rounded-xl",
-                                            "bg-gradient-to-r from-emerald-600 to-emerald-500 text-sm font-semibold text-white",
-                                            "shadow-md shadow-emerald-500/30 transition-all duration-200",
-                                            "hover:brightness-110 active:scale-95 disabled:opacity-60",
-                                            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-300",
-                                        )}
-                                    >
-                                        {isFinishing ? (
-                                            <Loader2 size={16} className="animate-spin" />
-                                        ) : (
-                                            <CheckCircle2 size={16} />
-                                        )}
-                                        {isFinishing ? "Menyimpan..." : "Tandai selesai"}
-                                    </button>
-                                </div>
+                                >
+                                    {isFinishing ? (
+                                        <Loader2 size={16} className="animate-spin" />
+                                    ) : (
+                                        <CheckCircle2 size={16} />
+                                    )}
+                                    {isFinishing ? "Menyimpan..." : "Selesaikan Pesanan"}
+                                </button>
                             </article>
                         );
                     })}
                 </div>
             )}
 
-            {/* Sudah selesai */}
+            {/* Selesai hari ini */}
             {selesai.length > 0 && (
                 <div className="space-y-3">
                     <h2 className="flex items-center justify-between px-1 text-sm font-semibold">
-                        Sudah selesai
+                        Selesai hari ini
                         <span className={cn("text-xs font-normal", muted)}>
                             {selesai.length} tugas
                         </span>

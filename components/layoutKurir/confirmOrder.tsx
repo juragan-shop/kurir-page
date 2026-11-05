@@ -4,7 +4,6 @@ import { useAuth } from "@clerk/nextjs";
 import { useCallback, useEffect, useState } from "react";
 import {
     Check,
-    CheckCircle2,
     Copy,
     Loader2,
     MapPin,
@@ -17,7 +16,6 @@ import {
     Truck,
     User,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 
 import useTheme from "@/hooks/useTheme";
 import { cn } from "@/utils";
@@ -27,7 +25,7 @@ import { cn } from "@/utils";
 // Sesuai enum ConfirmationStatusKurir di Prisma
 type KurirStatus = "PENDING" | "JALAN" | "SELESAI";
 
-const STATUS_ORDER: KurirStatus[] = ["PENDING", "JALAN", "SELESAI"];
+const STATUS_VALUES: KurirStatus[] = ["PENDING", "JALAN", "SELESAI"];
 
 // Satu order = satu pelanggan = banyak barang (orderItems), sesuai skema.
 type KurirItem = {
@@ -50,50 +48,6 @@ type KurirOrder = {
     orderItems: KurirItem[];
 };
 
-/* ------------------------- Konfigurasi status ------------------------- */
-
-type StatusConfig = {
-    badge: string; // teks badge
-    badgeClass: string;
-    actionLabel: string; // teks tombol aksi
-    loadingLabel: string;
-    actionIcon: LucideIcon;
-    actionClass: string;
-    next: KurirStatus; // status tujuan saat tombol ditekan
-    successMessage: string;
-};
-
-const STATUS_CONFIG: Record<Exclude<KurirStatus, "SELESAI">, StatusConfig> = {
-    PENDING: {
-        badge: "Menunggu diantar",
-        badgeClass: "bg-amber-500/15 text-amber-600 ring-amber-500/30",
-        actionLabel: "Mulai Antar",
-        loadingLabel: "Memproses...",
-        actionIcon: Play,
-        actionClass:
-            "from-blue-700 to-sky-500 shadow-blue-500/30",
-        next: "JALAN",
-        successMessage: "Pesanan sedang diantar. Hati-hati di jalan!",
-    },
-    JALAN: {
-        badge: "Sedang diantar",
-        badgeClass: "bg-blue-500/15 text-blue-600 ring-blue-500/30",
-        actionLabel: "Selesaikan Pesanan",
-        loadingLabel: "Memproses...",
-        actionIcon: CheckCircle2,
-        actionClass:
-            "from-emerald-600 to-teal-500 shadow-emerald-500/30",
-        next: "SELESAI",
-        successMessage: "Pesanan selesai diantar.",
-    },
-};
-
-const STEP_LABEL: Record<KurirStatus, string> = {
-    PENDING: "Menunggu",
-    JALAN: "Diantar",
-    SELESAI: "Selesai",
-};
-
 /* ------------------------------ Helpers ------------------------------ */
 
 const toText = (v: unknown) => (v == null || v === "" ? null : String(v));
@@ -105,7 +59,7 @@ const toCoord = (value: unknown, limit: number): number | null => {
 };
 
 const toStatus = (value: unknown): KurirStatus =>
-    STATUS_ORDER.includes(value as KurirStatus) ? (value as KurirStatus) : "PENDING";
+    STATUS_VALUES.includes(value as KurirStatus) ? (value as KurirStatus) : "PENDING";
 
 const formatRupiah = (value: number) => `Rp ${value.toLocaleString("id-ID")}`;
 
@@ -210,8 +164,9 @@ export default function ConfirmOrder() {
 
         const data = await response.json();
 
-        // Yang tampil: pesanan yang belum selesai (PENDING dan JALAN)
-        setOrders(normalizeOrders(data).filter((o) => o.kurirStatus !== "SELESAI"));
+        // Halaman ini hanya menampilkan pesanan PENDING.
+        // Yang sudah JALAN (dan SELESAI) tidak ditampilkan lagi di sini.
+        setOrders(normalizeOrders(data).filter((o) => o.kurirStatus === "PENDING"));
     }, [url, getAuthToken]);
 
     useEffect(() => {
@@ -224,8 +179,8 @@ export default function ConfirmOrder() {
             .finally(() => setLoading(false));
     }, [isLoaded, fetchOrders]);
 
-    /** Pindahkan status order ke tahap berikutnya (PENDING → JALAN → SELESAI). */
-    const handleUpdateStatus = async (order: KurirOrder, next: KurirStatus, successMessage: string) => {
+    /** Ubah status order dari PENDING menjadi JALAN, lalu hilangkan dari daftar. */
+    const handleStartDelivery = async (order: KurirOrder) => {
         if (!url) {
             setError("URL backend belum dikonfigurasi.");
             return;
@@ -244,7 +199,7 @@ export default function ConfirmOrder() {
                     Authorization: `Bearer ${token}`,
                     "Content-Type": "application/json",
                 },
-                body: JSON.stringify({ kurirStatus: next }),
+                body: JSON.stringify({ kurirStatus: "JALAN" }),
             });
 
             if (!response.ok) {
@@ -254,12 +209,9 @@ export default function ConfirmOrder() {
                 );
             }
 
-            setOrders((current) =>
-                next === "SELESAI"
-                    ? current.filter((o) => o.id !== order.id)
-                    : current.map((o) => (o.id === order.id ? { ...o, kurirStatus: next } : o)),
-            );
-            setMessage(successMessage);
+            // Sudah JALAN -> hilang dari halaman ini. Diselesaikan nanti di Home.
+            setOrders((current) => current.filter((o) => o.id !== order.id));
+            setMessage("Pesanan sedang diantar. Selesaikan pesanan di halaman Home.");
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : "Terjadi kesalahan");
         } finally {
@@ -279,8 +231,6 @@ export default function ConfirmOrder() {
         }
     };
 
-    /* ------------------------------ Style ------------------------------ */
-
     const card = cn(
         "rounded-2xl border transition-all duration-300",
         isDark
@@ -289,8 +239,6 @@ export default function ConfirmOrder() {
     );
     const muted = isDark ? "text-neutral-400" : "text-slate-500";
     const tile = cn("rounded-xl p-3", isDark ? "bg-white/5" : "bg-slate-50");
-
-    /* ------------------------------ Loading ------------------------------ */
 
     if (!isLoaded || loading) {
         return (
@@ -304,8 +252,6 @@ export default function ConfirmOrder() {
             </section>
         );
     }
-
-    /* ------------------------------ Render ------------------------------ */
 
     return (
         <section className="mx-auto w-full space-y-5 p-4 sm:p-6">
@@ -323,10 +269,10 @@ export default function ConfirmOrder() {
 
                 <div className="min-w-0 flex-1 space-y-0.5">
                     <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
-                        Pesanan Antar
+                        Konfirmasi Pesanan
                     </h1>
                     <p className="text-sm text-white/80">
-                        Mulai antar, navigasi ke lokasi, lalu selesaikan pesanan.
+                        Cek pesanan, lalu tekan Mulai Antar.
                     </p>
                 </div>
 
@@ -360,7 +306,7 @@ export default function ConfirmOrder() {
                     <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 text-blue-600">
                         <PackageOpen size={28} />
                     </span>
-                    <p className={muted}>Tidak ada pesanan yang perlu diantar.</p>
+                    <p className={muted}>Tidak ada pesanan yang perlu dikonfirmasi.</p>
                 </div>
             ) : (
                 <div className="space-y-4">
@@ -374,23 +320,12 @@ export default function ConfirmOrder() {
                         const grandTotal = order.totalHarga + order.ongkir;
                         const customerNotes = getCustomerNotes(items);
 
-                        // order di list ini selalu PENDING atau JALAN
-                        const status = STATUS_CONFIG[order.kurirStatus as "PENDING" | "JALAN"];
-                        const ActionIcon = status.actionIcon;
-                        const stepIndex = STATUS_ORDER.indexOf(order.kurirStatus);
-                        const isOnTheWay = order.kurirStatus === "JALAN";
-
                         return (
                             <article
                                 key={order.id}
                                 className={cn(card, "relative space-y-4 overflow-hidden p-5 pl-6")}
                             >
-                                <span
-                                    className={cn(
-                                        "absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b",
-                                        isOnTheWay ? "from-emerald-500 to-teal-400" : "from-blue-600 to-sky-400",
-                                    )}
-                                />
+                                <span className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b from-blue-600 to-sky-400" />
 
                                 {/* Pelanggan + status */}
                                 <div className="flex flex-wrap items-start justify-between gap-2">
@@ -401,64 +336,11 @@ export default function ConfirmOrder() {
                                         </span>
                                     </h2>
 
-                                    <span
-                                        className={cn(
-                                            "inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1",
-                                            status.badgeClass,
-                                        )}
-                                    >
-                                        <span
-                                            className={cn(
-                                                "h-1.5 w-1.5 rounded-full bg-current",
-                                                isOnTheWay && "animate-pulse",
-                                            )}
-                                        />
-                                        {status.badge}
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-600 ring-1 ring-amber-500/30">
+                                        <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                                        Menunggu diantar
                                     </span>
                                 </div>
-
-                                {/* Progres status */}
-                                <ol className="flex items-center gap-2" aria-label="Progres pengantaran">
-                                    {STATUS_ORDER.map((step, idx) => {
-                                        const done = idx <= stepIndex;
-                                        return (
-                                            <li key={step} className="flex flex-1 items-center gap-2">
-                                                <span
-                                                    className={cn(
-                                                        "flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] font-bold",
-                                                        done
-                                                            ? "bg-blue-600 text-white"
-                                                            : isDark
-                                                              ? "bg-white/10 text-neutral-400"
-                                                              : "bg-slate-200 text-slate-500",
-                                                    )}
-                                                >
-                                                    {done ? <Check size={12} /> : idx + 1}
-                                                </span>
-                                                <span
-                                                    className={cn(
-                                                        "text-xs",
-                                                        done ? "font-semibold" : muted,
-                                                    )}
-                                                >
-                                                    {STEP_LABEL[step]}
-                                                </span>
-                                                {idx < STATUS_ORDER.length - 1 && (
-                                                    <span
-                                                        className={cn(
-                                                            "h-px flex-1",
-                                                            idx < stepIndex
-                                                                ? "bg-blue-600"
-                                                                : isDark
-                                                                  ? "bg-white/10"
-                                                                  : "bg-slate-200",
-                                                        )}
-                                                    />
-                                                )}
-                                            </li>
-                                        );
-                                    })}
-                                </ol>
 
                                 {/* Daftar barang */}
                                 <div className="space-y-2">
@@ -622,25 +504,24 @@ export default function ConfirmOrder() {
                                     </div>
                                 )}
 
-                                {/* Aksi status: PENDING → JALAN, JALAN → SELESAI */}
+                                {/* Aksi: PENDING → JALAN */}
                                 <button
                                     type="button"
                                     disabled={submittingId !== null}
-                                    onClick={() => handleUpdateStatus(order, status.next, status.successMessage)}
+                                    onClick={() => handleStartDelivery(order)}
                                     className={cn(
                                         "inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl",
-                                        "bg-gradient-to-r text-sm font-semibold text-white",
-                                        "shadow-md transition-all duration-200",
+                                        "bg-gradient-to-r from-blue-700 to-sky-500 text-sm font-semibold text-white",
+                                        "shadow-md shadow-blue-500/30 transition-all duration-200",
                                         "hover:brightness-110 active:scale-[0.98] disabled:opacity-50",
-                                        status.actionClass,
                                     )}
                                 >
                                     {isSubmitting ? (
                                         <Loader2 size={17} className="animate-spin" />
                                     ) : (
-                                        <ActionIcon size={17} />
+                                        <Play size={17} />
                                     )}
-                                    {isSubmitting ? status.loadingLabel : status.actionLabel}
+                                    {isSubmitting ? "Memproses..." : "Mulai Antar"}
                                 </button>
                             </article>
                         );

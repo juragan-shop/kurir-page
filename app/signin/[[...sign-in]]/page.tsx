@@ -8,10 +8,7 @@ import Link from "next/link";
 import Image from "next/image";
 import type { Metadata } from "next";
 
-export const metadata: Metadata = {
-  title: "Masuk | Toko Juragan Ikan",
-  robots: { index: false, follow: false },
-};
+
 export default function SigninClient() {
     const { signIn, errors, fetchStatus } = useSignIn();
     const router = useRouter();
