@@ -58,7 +58,7 @@ export default function BottomNav() {
     const role = user.publicMetadata?.role;
     if(!role) return
     if (role !== 'kurir') {
-      router.replace('https://tokojuraganikan.co.id');
+      router.replace('https://tokojuraganikan.com');
     }
   }, [isLoaded, isSignedIn, user, router]);
 

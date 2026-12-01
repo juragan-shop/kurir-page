@@ -20,14 +20,10 @@ import {
 import useTheme from "@/hooks/useTheme";
 import { cn } from "@/utils";
 
-/* ------------------------------ Types ------------------------------ */
-
-// Sesuai enum ConfirmationStatusKurir di Prisma
 type KurirStatus = "PENDING" | "JALAN" | "SELESAI";
 
 const STATUS_VALUES: KurirStatus[] = ["PENDING", "JALAN", "SELESAI"];
 
-// Satu order = satu pelanggan = banyak barang (orderItems), sesuai skema.
 type KurirItem = {
     id: string;
     namaBarang: string;
@@ -48,8 +44,6 @@ type KurirOrder = {
     orderItems: KurirItem[];
 };
 
-/* ------------------------------ Helpers ------------------------------ */
-
 const toText = (v: unknown) => (v == null || v === "" ? null : String(v));
 
 const toCoord = (value: unknown, limit: number): number | null => {
@@ -63,8 +57,6 @@ const toStatus = (value: unknown): KurirStatus =>
 
 const formatRupiah = (value: number) => `Rp ${value.toLocaleString("id-ID")}`;
 
-/** Ubah data dari backend menjadi KurirOrder.
- *  Koordinat dibaca dari order, atau dari data pelanggan (relasi user) kalau ada di situ. */
 function normalizeOrders(payload: unknown): KurirOrder[] {
     const p = payload as { orders?: unknown[]; data?: unknown[] } | null;
     const raw = Array.isArray(payload) ? payload : (p?.orders ?? p?.data ?? []);
@@ -95,7 +87,6 @@ function normalizeOrders(payload: unknown): KurirOrder[] {
     });
 }
 
-/** Catatan pelanggan dari semua barang (unik, tanpa yang kosong). */
 const getCustomerNotes = (items: KurirItem[]) =>
     Array.from(
         new Set(
@@ -119,8 +110,6 @@ const buildNavigationUrl = (order: KurirOrder): string | null => {
     return null;
 };
 
-/* ---------------------------- Component ---------------------------- */
-
 export default function ConfirmOrder() {
     const url = process.env.NEXT_PUBLIC_BACKEND_URL;
     const { getToken, isLoaded } = useAuth();
@@ -132,8 +121,6 @@ export default function ConfirmOrder() {
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const [error, setError] = useState("");
     const [message, setMessage] = useState("");
-
-    /* ------------------------------ API ------------------------------ */
 
     const getAuthToken = useCallback(async () => {
         const token = await getToken();
@@ -164,8 +151,6 @@ export default function ConfirmOrder() {
 
         const data = await response.json();
 
-        // Halaman ini hanya menampilkan pesanan PENDING.
-        // Yang sudah JALAN (dan SELESAI) tidak ditampilkan lagi di sini.
         setOrders(normalizeOrders(data).filter((o) => o.kurirStatus === "PENDING"));
     }, [url, getAuthToken]);
 
@@ -179,7 +164,6 @@ export default function ConfirmOrder() {
             .finally(() => setLoading(false));
     }, [isLoaded, fetchOrders]);
 
-    /** Ubah status order dari PENDING menjadi JALAN, lalu hilangkan dari daftar. */
     const handleStartDelivery = async (order: KurirOrder) => {
         if (!url) {
             setError("URL backend belum dikonfigurasi.");
@@ -209,9 +193,8 @@ export default function ConfirmOrder() {
                 );
             }
 
-            // Sudah JALAN -> hilang dari halaman ini. Diselesaikan nanti di Home.
             setOrders((current) => current.filter((o) => o.id !== order.id));
-            setMessage("Pesanan sedang diantar. Selesaikan pesanan di halaman Home.");
+            setMessage("Pesanan sedang diantar. Isi utang dan selesaikan pesanan di halaman Home.");
         } catch (err: unknown) {
             setError(err instanceof Error ? err.message : "Terjadi kesalahan");
         } finally {
@@ -255,7 +238,6 @@ export default function ConfirmOrder() {
 
     return (
         <section className="mx-auto w-full space-y-5 p-4 sm:p-6">
-            {/* Header */}
             <div
                 className={cn(
                     "flex items-center gap-4 rounded-3xl p-5 text-white sm:p-6",
@@ -268,24 +250,23 @@ export default function ConfirmOrder() {
                 </span>
 
                 <div className="min-w-0 flex-1 space-y-0.5">
-                    <h1 className="text-xl font-bold tracking-tight sm:text-2xl">
+                    <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
                         Konfirmasi Pesanan
                     </h1>
-                    <p className="text-sm text-white/80">
+                    <p className="text-base text-white/80">
                         Cek pesanan, lalu tekan Mulai Antar.
                     </p>
                 </div>
 
-                <span className="rounded-full bg-white/20 px-3 py-1.5 text-sm font-semibold backdrop-blur-sm">
+                <span className="rounded-full bg-white/20 px-3 py-1.5 text-base font-semibold backdrop-blur-sm">
                     {orders.length}
                 </span>
             </div>
 
-            {/* Alerts */}
             {error && (
                 <p
                     role="alert"
-                    className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-sm text-rose-600"
+                    className="rounded-xl border border-rose-500/40 bg-rose-500/10 p-3 text-base text-rose-600"
                 >
                     {error}
                 </p>
@@ -294,13 +275,12 @@ export default function ConfirmOrder() {
             {message && (
                 <p
                     role="status"
-                    className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-sm text-emerald-600"
+                    className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-base text-emerald-600"
                 >
                     {message}
                 </p>
             )}
 
-            {/* List */}
             {orders.length === 0 ? (
                 <div className={cn(card, "flex flex-col items-center gap-3 p-10 text-center")}>
                     <span className="flex h-14 w-14 items-center justify-center rounded-2xl bg-blue-500/10 text-blue-600">
@@ -327,30 +307,28 @@ export default function ConfirmOrder() {
                             >
                                 <span className="absolute inset-y-0 left-0 w-1.5 bg-gradient-to-b from-blue-600 to-sky-400" />
 
-                                {/* Pelanggan + status */}
                                 <div className="flex flex-wrap items-start justify-between gap-2">
-                                    <h2 className="flex min-w-0 items-center gap-2 text-lg font-semibold">
+                                    <h2 className="flex min-w-0 items-center gap-2 text-xl font-semibold">
                                         <User size={18} className="shrink-0 text-blue-600" />
                                         <span className="truncate">
                                             {order.namaPelanggan ?? "Pelanggan tanpa nama"}
                                         </span>
                                     </h2>
 
-                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-xs font-semibold text-amber-600 ring-1 ring-amber-500/30">
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/15 px-3 py-1 text-sm font-semibold text-amber-600 ring-1 ring-amber-500/30">
                                         <span className="h-1.5 w-1.5 rounded-full bg-current" />
                                         Menunggu diantar
                                     </span>
                                 </div>
 
-                                {/* Daftar barang */}
                                 <div className="space-y-2">
-                                    <p className="flex items-center gap-2 text-sm font-semibold">
+                                    <p className="flex items-center gap-2 text-base font-semibold">
                                         <Package size={16} className="text-blue-600" />
                                         Barang yang diantar ({items.length})
                                     </p>
 
                                     {items.length === 0 ? (
-                                        <p className={cn("text-sm", muted)}>Pesanan ini tidak punya barang.</p>
+                                        <p className={cn("text-base", muted)}>Pesanan ini tidak punya barang.</p>
                                     ) : (
                                         <ul
                                             className={cn(
@@ -361,13 +339,13 @@ export default function ConfirmOrder() {
                                             {items.map((item) => (
                                                 <li key={item.id} className="space-y-0.5 p-3">
                                                     <div className="flex items-start justify-between gap-3">
-                                                        <span className="text-sm font-medium">{item.namaBarang}</span>
-                                                        <span className="shrink-0 text-sm font-semibold tabular-nums">
+                                                        <span className="text-base font-medium">{item.namaBarang}</span>
+                                                        <span className="shrink-0 text-base font-semibold tabular-nums">
                                                             × {item.jumlahBarang}
                                                         </span>
                                                     </div>
                                                     {item.catatanBarang && (
-                                                        <p className={cn("text-xs", muted)}>
+                                                        <p className={cn("text-sm", muted)}>
                                                             Catatan: {item.catatanBarang}
                                                         </p>
                                                     )}
@@ -377,24 +355,22 @@ export default function ConfirmOrder() {
                                     )}
                                 </div>
 
-                                {/* Ringkasan */}
                                 <div className="grid grid-cols-2 gap-3">
                                     <div className={tile}>
-                                        <p className={cn("text-xs", muted)}>Jumlah barang</p>
+                                        <p className={cn("text-sm", muted)}>Jumlah barang</p>
                                         <p className="mt-0.5 font-medium">{totalQty}</p>
                                     </div>
                                     <div className={tile}>
-                                        <p className={cn("text-xs", muted)}>Total harga</p>
+                                        <p className={cn("text-sm", muted)}>Total harga</p>
                                         <p className="mt-0.5 font-semibold text-blue-600">
                                             {formatRupiah(grandTotal)}
                                         </p>
-                                        <p className={cn("text-[11px]", muted)}>
+                                        <p className={cn("text-xs", muted)}>
                                             Barang {formatRupiah(order.totalHarga)} + ongkir {formatRupiah(order.ongkir)}
                                         </p>
                                     </div>
                                 </div>
 
-                                {/* Titik antar */}
                                 <div
                                     className={cn(
                                         "space-y-3 rounded-2xl p-4",
@@ -403,7 +379,7 @@ export default function ConfirmOrder() {
                                             : "bg-blue-50 ring-1 ring-blue-100",
                                     )}
                                 >
-                                    <p className="flex items-center gap-2 text-sm font-semibold">
+                                    <p className="flex items-center gap-2 text-base font-semibold">
                                         {hasCoord ? (
                                             <MapPin size={16} className="text-blue-600" />
                                         ) : (
@@ -413,22 +389,22 @@ export default function ConfirmOrder() {
                                     </p>
 
                                     {order.alamatPelanggan && (
-                                        <p className={cn("text-sm", muted)}>{order.alamatPelanggan}</p>
+                                        <p className={cn("text-base", muted)}>{order.alamatPelanggan}</p>
                                     )}
 
                                     {hasCoord ? (
                                         <div className="grid grid-cols-2 gap-2">
                                             <div className={cn("rounded-xl p-3", isDark ? "bg-white/5" : "bg-white")}>
-                                                <p className={cn("text-[11px]", muted)}>Latitude</p>
-                                                <p className="font-mono text-sm">{order.latitude!.toFixed(6)}</p>
+                                                <p className={cn("text-xs", muted)}>Latitude</p>
+                                                <p className="font-mono text-base">{order.latitude!.toFixed(6)}</p>
                                             </div>
                                             <div className={cn("rounded-xl p-3", isDark ? "bg-white/5" : "bg-white")}>
-                                                <p className={cn("text-[11px]", muted)}>Longitude</p>
-                                                <p className="font-mono text-sm">{order.longitude!.toFixed(6)}</p>
+                                                <p className={cn("text-xs", muted)}>Longitude</p>
+                                                <p className="font-mono text-base">{order.longitude!.toFixed(6)}</p>
                                             </div>
                                         </div>
                                     ) : (
-                                        <p className="text-sm text-amber-600">
+                                        <p className="text-base text-amber-600">
                                             Koordinat belum tersedia. Navigasi akan menggunakan alamat teks.
                                         </p>
                                     )}
@@ -441,7 +417,7 @@ export default function ConfirmOrder() {
                                                 rel="noopener noreferrer"
                                                 className={cn(
                                                     "inline-flex h-12 flex-1 items-center justify-center gap-2 rounded-xl px-4",
-                                                    "bg-gradient-to-r from-blue-700 to-blue-500 text-sm font-semibold text-white",
+                                                    "bg-gradient-to-r from-blue-700 to-blue-500 text-base font-semibold text-white",
                                                     "shadow-md shadow-blue-600/30 transition-all duration-200",
                                                     "hover:brightness-110 active:scale-95",
                                                 )}
@@ -452,7 +428,7 @@ export default function ConfirmOrder() {
                                         ) : (
                                             <span
                                                 className={cn(
-                                                    "inline-flex h-12 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold opacity-60",
+                                                    "inline-flex h-12 flex-1 cursor-not-allowed items-center justify-center gap-2 rounded-xl px-4 text-base font-semibold opacity-60",
                                                     isDark ? "bg-white/10" : "bg-slate-200 text-slate-500",
                                                 )}
                                             >
@@ -467,7 +443,7 @@ export default function ConfirmOrder() {
                                                 onClick={() => handleCopy(order)}
                                                 className={cn(
                                                     "inline-flex h-12 items-center justify-center gap-2 rounded-xl border px-4",
-                                                    "text-sm font-medium transition-all duration-200 active:scale-95",
+                                                    "text-base font-medium transition-all duration-200 active:scale-95",
                                                     isDark
                                                         ? "border-white/15 hover:bg-white/10"
                                                         : "border-blue-200 bg-white text-blue-700 hover:bg-blue-50",
@@ -489,14 +465,13 @@ export default function ConfirmOrder() {
                                     </div>
                                 </div>
 
-                                {/* Catatan pelanggan */}
                                 {customerNotes.length > 0 && (
-                                    <div className={cn(tile, "space-y-2 text-sm")}>
+                                    <div className={cn(tile, "space-y-2 text-base")}>
                                         {customerNotes.map((note) => (
                                             <p key={note} className="flex items-start gap-2.5">
                                                 <StickyNote size={15} className="mt-0.5 shrink-0 text-blue-500" />
                                                 <span>
-                                                    <span className={cn("text-xs", muted)}>Pelanggan: </span>
+                                                    <span className={cn("text-sm", muted)}>Pelanggan: </span>
                                                     {note}
                                                 </span>
                                             </p>
@@ -504,14 +479,13 @@ export default function ConfirmOrder() {
                                     </div>
                                 )}
 
-                                {/* Aksi: PENDING → JALAN */}
                                 <button
                                     type="button"
                                     disabled={submittingId !== null}
                                     onClick={() => handleStartDelivery(order)}
                                     className={cn(
                                         "inline-flex h-12 w-full items-center justify-center gap-2 rounded-xl",
-                                        "bg-gradient-to-r from-blue-700 to-sky-500 text-sm font-semibold text-white",
+                                        "bg-gradient-to-r from-blue-700 to-sky-500 text-base font-semibold text-white",
                                         "shadow-md shadow-blue-500/30 transition-all duration-200",
                                         "hover:brightness-110 active:scale-[0.98] disabled:opacity-50",
                                     )}
